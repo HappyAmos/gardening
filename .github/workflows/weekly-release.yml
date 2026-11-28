@@ -1,0 +1,153 @@
+name: Weekly Release PR
+
+on:
+  schedule:
+    - cron: "0 23 * * 5"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "SemVer bump level"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+      force:
+        description: "Create release PR even if no releasable commits are detected"
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches: ["main"]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-release-pr:
+    name: Prepare Release PR
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout dev branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Check releasable commits and prepare release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP_LEVEL: ${{ inputs.bump || 'patch' }}
+          FORCE_RELEASE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          LAST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          if [ -n "$LAST_TAG" ]; then
+            RANGE="${LAST_TAG}..HEAD"
+          else
+            RANGE="HEAD"
+          fi
+
+          RELEASABLE="$(git log "$RANGE" --pretty=format:%s | grep -E '^(feat|fix|perf|refactor)(\(.+\))?:' || true)"
+          if [ -z "$RELEASABLE" ] && [ "$FORCE_RELEASE" != "true" ]; then
+            echo "No releasable commits since ${LAST_TAG:-beginning}; skipping."
+            exit 0
+          fi
+
+          CUR_VER="$(tr -d '[:space:]' < VERSION)"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CUR_VER"
+          if [ -z "$LAST_TAG" ]; then
+            NEXT_VER="$CUR_VER"
+          elif [ "$BUMP_LEVEL" = "minor" ] || echo "$RELEASABLE" | grep -qE '^feat(\(.+\))?:'; then
+            NEXT_VER="${MAJOR}.$((MINOR + 1)).0"
+          else
+            NEXT_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          fi
+
+          REL_BRANCH="release/v${NEXT_VER}"
+          TODAY="$(date -u +%Y-%m-%d)"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$REL_BRANCH"
+          echo "$NEXT_VER" > VERSION
+
+          python3 - "$NEXT_VER" "$TODAY" <<'PY'
+          import sys
+          from pathlib import Path
+
+          ver, today = sys.argv[1], sys.argv[2]
+          p = Path("CHANGELOG.md")
+          text = p.read_text(encoding="utf-8")
+          marker = "## [Unreleased]"
+          header = f"## [{ver}] - {today}"
+          if header not in text and marker in text:
+              text = text.replace(marker, f"{marker}\n\n{header}", 1)
+              p.write_text(text, encoding="utf-8")
+          PY
+
+          git add VERSION CHANGELOG.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): prepare v${NEXT_VER}"
+          fi
+          git push --force-with-lease -u origin "$REL_BRANCH"
+
+          EXISTING_PR="$(gh pr list --base main --head "$REL_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$EXISTING_PR" ]; then
+            gh pr create \
+              --base main \
+              --head "$REL_BRANCH" \
+              --title "chore(release): prepare v${NEXT_VER}" \
+              --body "Automated weekly release PR for **v${NEXT_VER}** from \`dev\` -> \`main\`."
+          else
+            echo "Updated existing release PR #${EXISTING_PR}."
+          fi
+
+  tag-merged-release:
+    name: Tag Merged Release
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Create and push annotated tag
+        id: tag
+        run: |
+          set -euo pipefail
+          VER="$(tr -d '[:space:]' < VERSION)"
+          TAG="v${VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "Release ${TAG}"
+            git push origin "$TAG"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+  publish-release:
+    name: Publish Release
+    needs: tag-merged-release
+    if: needs.tag-merged-release.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag-merged-release.outputs.tag }}

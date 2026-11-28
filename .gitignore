@@ -1,0 +1,28 @@
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor swap, backup, and temp files
+*.swp
+.*.swp
+*.swo
+*~
+*.bak
+.vscode/
+.idea/
+
+# Secrets and local environment files
+.env
+.env.*
+*.pem
+*.key
+
+# Local tool / cache directories
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+coverage/
+dist/
+build/

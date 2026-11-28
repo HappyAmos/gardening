@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report broken links, inaccurate planting data, missing images, or CI/script issues
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clearly describe the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: File path, section heading, or command to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What you expected to see vs. what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, browser/Markdown viewer, or tool versions (if applicable).
+    validations:
+      required: false
